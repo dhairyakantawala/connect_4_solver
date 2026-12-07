@@ -164,7 +164,7 @@ function draw(error) {
     const n = v && movesToWin(Math.abs(v), winner);
     $('outcome').textContent = !v ? 'Draw with perfect play.' : winner === me ? `You win in ${n} ${n === 1 ? 'move' : 'moves'} with perfect play.` : `Opponent wins in ${n} ${n === 1 ? 'move' : 'moves'} with perfect play.`;
     $('numbers').innerHTML = `V*(s) = max{${result.q.filter(x => x !== null).map(num).join(', ')}} = <b>${num(v)}</b><br>&pi;*(s) = <b>column ${best + 1}</b>`;
-    $('stats').textContent = `Proven exactly. ${result.nodes ? result.nodes.toLocaleString('en') + ' positions searched' : 'No search needed'} in ${result.ms < 1 ? 'under 1' : Math.round(result.ms).toLocaleString('en')} ms.`;
+    $('stats').textContent = `Proven exactly. ${result.nodes ? result.nodes.toLocaleString('en') + ' positions searched' : 'Looked up'} in ${result.ms < 1 ? 'under 1' : Math.round(result.ms).toLocaleString('en')} ms.`;
   }
 }
 
