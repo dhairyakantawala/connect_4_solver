@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Connect 4 Solver</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 2 2'><circle cx='1' cy='1' r='1' fill='%23f0524f'/></svg>">
+<style>
+:root { --bg:#10141c; --card:#191f2b; --line:#2b3446; --text:#eef2f8; --dim:#9aa6ba; --red:#f0524f; --yellow:#f7c843; --board:#2a56c6; --good:#4cc98a; }
+* { box-sizing:border-box; }
+[hidden] { display:none !important; }
+body { margin:0; background:var(--bg); color:var(--text); font:16px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif; }
+main { max-width:1040px; margin:0 auto; padding:24px 16px 40px; }
+h1 { font-size:24px; margin:0 0 16px; }
+.bar { display:flex; flex-wrap:wrap; gap:12px 24px; align-items:end; margin-bottom:20px; }
+.field { display:grid; gap:5px; font-size:13px; color:var(--dim); }
+select, button { font:inherit; font-size:16px; color:var(--text); background:var(--card); border:1px solid var(--line); border-radius:8px; padding:8px 13px; min-height:42px; }
+button { cursor:pointer; }
+button:hover:not(:disabled) { border-color:var(--dim); }
+button:disabled { opacity:.4; cursor:default; }
+:focus-visible { outline:2px solid #8fb4ff; outline-offset:2px; }
+.seg { display:flex; }
+.seg button { border-radius:0; margin-left:-1px; }
+.seg button:first-child { border-radius:8px 0 0 8px; margin:0; }
+.seg button:last-child { border-radius:0 8px 8px 0; }
+.seg button[aria-pressed=true] { background:var(--text); color:var(--bg); }
+.dot { display:inline-block; width:12px; height:12px; border-radius:50%; margin-right:7px; }
+.p1 { background:var(--red); } .p2 { background:var(--yellow); }
+.layout { display:grid; grid-template-columns:minmax(0,1fr) 350px; gap:24px; align-items:start; }
+#board { display:grid; background:var(--board); border-radius:14px; padding:8px; max-width:600px; margin:0 auto; }
+.col { display:flex; flex-direction:column-reverse; padding:0; border:0; background:none; border-radius:8px; min-height:0; }
+.col:hover:not(:disabled) { background:#ffffff1c; }
+.col:disabled { opacity:1; }
+.cell { display:block; aspect-ratio:1; margin:8%; border-radius:50%; background:var(--bg); }
+.cell.p1 { background:var(--red); } .cell.p2 { background:var(--yellow); }
+.cell.best { box-shadow:inset 0 0 0 4px var(--good); }
+.cell.last { box-shadow:inset 0 0 0 3px #ffffffb0; }
+.cell.win { box-shadow:inset 0 0 0 5px #fff; }
+#values { display:grid; max-width:600px; margin:8px auto 0; padding:0 8px; text-align:center; font-variant-numeric:tabular-nums; color:var(--dim); min-height:48px; }
+#values b { display:block; font-size:18px; color:var(--text); }
+#values .top b { color:var(--good); }
+#values small { font-size:12px; }
+.actions { display:flex; flex-wrap:wrap; gap:8px; justify-content:center; margin-top:12px; }
+.card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:18px; }
+.card + .card { margin-top:16px; }
+#turn { color:var(--dim); font-size:14px; }
+#answer { font-size:28px; font-weight:700; line-height:1.2; margin:4px 0; }
+#outcome { margin:0 0 14px; min-height:23px; }
+#play { width:100%; background:var(--good); border-color:var(--good); color:#08170f; font-weight:600; }
+h2 { font-size:15px; margin:0 0 8px; }
+.math { font-family:"STIX Two Text",Cambria,Georgia,serif; font-size:17px; line-height:1.75; overflow-wrap:anywhere; }
+.note { font-size:13px; color:var(--dim); margin:10px 0 0; }
+@media (max-width:820px) { .layout { grid-template-columns:minmax(0,1fr); } main { padding-top:14px; } }
+</style>
+</head>
+<body>
+<main>
+<h1>Connect 4 Solver</h1>
+<div class="bar">
+  <label class="field">Grid size (columns x rows)<select id="size"></select></label>
+  <div class="field">I play<div class="seg" id="me"><button data-v="1"><i class="dot p1"></i>First</button><button data-v="2"><i class="dot p2"></i>Second</button></div></div>
+  <div class="field">Clicking a column<div class="seg" id="mode"><button data-v="play">Plays a turn</button><button data-v="edit">Edits the board</button></div></div>
+  <div class="field" id="brushes">Edit with<div class="seg" id="brush"><button data-v="1"><i class="dot p1"></i>Red</button><button data-v="2"><i class="dot p2"></i>Yellow</button><button data-v="0">Remove</button></div></div>
+</div>
+<div class="layout">
+  <section>
+    <div id="board"></div>
+    <div id="values"></div>
+    <div class="actions"><button id="undo">Undo</button><button id="reset">Clear board</button></div>
+  </section>
+  <aside>
+    <div class="card" aria-live="polite">
+      <div id="turn"></div><div id="answer"></div><p id="outcome"></p>
+      <button id="play">Play this move</button>
+    </div>
+    <div class="card">
+      <h2>Why it is optimal</h2>
+      <div class="math">
+        <div>Q*(s, a) = &minus;V*(T(s, a))</div>
+        <div>V*(s) = max<sub>a</sub> Q*(s, a)</div>
+        <div>&pi;*(s) = argmax<sub>a</sub> Q*(s, a)</div>
+        <div id="numbers"></div>
+      </div>
+      <p class="note">s is the board, a is a column, T drops the disc. The number under each column is Q* for the player to move: 0 is a draw, +k is a forced win with k &minus; 1 of the winner's discs unused, &minus;k is a forced loss. Bigger is better.</p>
+      <p class="note" id="stats"></p>
+    </div>
+  </aside>
+</div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const SIZES = ['4x4','4x5','4x6','4x7','4x8','5x4','5x5','5x6','5x7','5x8','6x4','6x5','6x6','7x4','7x5','7x6','8x4'];
+const client = Math.random().toString(36).slice(2);
+let W = 7, H = 6, me = 1, mode = 'play', brush = 1;
+let cols, history, last, result, request = 0;
+
+$('size').innerHTML = SIZES.map(s => `<option value="${s}" ${s === '7x6' ? 'selected' : ''}>${s.replace('x', ' x ')}${s === '7x6' ? ' (classic)' : ''}</option>`).join('');
+const num = v => v > 0 ? '+' + v : v < 0 ? '\u2212' + -v : '0';
+const count = p => cols.join('').split(p).length - 1;
+const discs = () => cols.join('').length;
+const turn = () => discs() % 2 + 1;
+const valid = () => [0, 1].includes(count('1') - count('2'));
+
+function winning() {
+  const cells = new Set();
+  for (let c = 0; c < W; c++) for (let r = 0; r < H; r++) for (const [x, y] of [[1,0],[0,1],[1,1],[1,-1]]) {
+    const line = [0,1,2,3].map(i => [c + i * x, r + i * y]);
+    const p = cols[c][r];
+    if (p && line.every(([a, b]) => cols[a]?.[b] === p)) line.forEach(([a, b]) => cells.add(a + ',' + b));
+  }
+  return cells;
+}
+// Discs the winner still has to play, from value k (see src/search.rs).
+function movesToWin(k, winner) {
+  let t = W * H + 2 - 2 * k;
+  if (t % 2 !== winner % 2) t--;
+  return Math.ceil((t - discs()) / 2);
+}
+function bestColumn() {
+  const top = Math.max(...result.q.filter(v => v !== null));
+  return result.q.map((v, c) => [v, c]).filter(x => x[0] === top).sort((a, b) => Math.abs(a[1] - (W - 1) / 2) - Math.abs(b[1] - (W - 1) / 2))[0][1];
+}
+
+function draw(error) {
+  for (const [id, v] of [['me', me], ['mode', mode], ['brush', brush]])
+    for (const b of $(id).children) b.setAttribute('aria-pressed', b.dataset.v === String(v));
+  $('brushes').hidden = mode !== 'edit';
+  const win = winning(), full = discs() === W * H, over = win.size > 0 || full;
+  const best = result ? bestColumn() : -1;
+  const grid = `repeat(${W}, minmax(0, 1fr))`;
+  $('board').style.gridTemplateColumns = $('values').style.gridTemplateColumns = grid;
+  $('board').innerHTML = cols.map((col, c) => {
+    const off = mode === 'play' ? over || !valid() || col.length === H : brush ? col.length === H : !col.length;
+    let cells = '';
+    for (let r = 0; r < H; r++) cells += `<i class="cell ${col[r] ? 'p' + col[r] : ''} ${c === best && r === col.length ? 'best' : ''} ${last === c && r === col.length - 1 ? 'last' : ''} ${win.has(c + ',' + r) ? 'win' : ''}"></i>`;
+    return `<button class="col" data-c="${c}" aria-label="Column ${c + 1}" ${off ? 'disabled' : ''}>${cells}</button>`;
+  }).join('');
+  $('values').innerHTML = cols.map((_, c) => {
+    const v = result?.q[c];
+    return `<div class="${c === best ? 'top' : ''}"><b>${v == null ? '&nbsp;' : num(v)}</b><small>${c + 1}</small></div>`;
+  }).join('');
+  $('undo').disabled = !history.length;
+  $('reset').disabled = !discs();
+  $('play').hidden = over || !valid();
+  $('play').disabled = !result;
+  $('numbers').innerHTML = $('stats').textContent = $('outcome').textContent = '';
+  const mine = turn() === me;
+  const color = p => p === 1 ? 'Red' : 'Yellow';
+  $('turn').textContent = over || !valid() ? '' : mine ? `Your turn (${color(me)})` : `Opponent's turn (${color(3 - me)})`;
+  if (win.size) {
+    const owners = new Set([...win].map(x => { const [c, r] = x.split(','); return +cols[c][r]; }));
+    $('answer').textContent = owners.size > 1 ? 'Invalid board' : owners.has(me) ? 'You won' : 'Opponent won';
+    if (owners.size > 1) $('outcome').textContent = 'Both players have four in a row.';
+  } else if (!valid()) {
+    $('answer').textContent = 'Board not complete';
+    $('outcome').textContent = `Red goes first, so it needs the same number of discs as Yellow or one more. Now: Red ${count('1')}, Yellow ${count('2')}.`;
+  } else if (full) $('answer').textContent = 'Draw';
+  else if (error) { $('answer').textContent = 'No answer'; $('outcome').textContent = error; }
+  else if (!result) $('answer').textContent = 'Solving...';
+  else {
+    const v = result.q[best];
+    $('answer').textContent = mine ? `Play column ${best + 1}` : `Their best: column ${best + 1}`;
+    const winner = v > 0 ? turn() : 3 - turn();
+    const n = v && movesToWin(Math.abs(v), winner);
+    $('outcome').textContent = !v ? 'Draw with perfect play.' : winner === me ? `You win in ${n} ${n === 1 ? 'move' : 'moves'} with perfect play.` : `Opponent wins in ${n} ${n === 1 ? 'move' : 'moves'} with perfect play.`;
+    $('numbers').innerHTML = `V*(s) = max{${result.q.filter(x => x !== null).map(num).join(', ')}} = <b>${num(v)}</b><br>&pi;*(s) = <b>column ${best + 1}</b>`;
+    $('stats').textContent = `Proven exactly. ${result.nodes ? result.nodes.toLocaleString('en') + ' positions searched' : 'No search needed'} in ${result.ms < 1 ? 'under 1' : Math.round(result.ms).toLocaleString('en')} ms.`;
+  }
+}
+
+function update() {
+  result = null;
+  const id = ++request;
+  const ready = valid() && !winning().size && discs() < W * H;
+  draw();
+  if (!ready) return;
+  fetch(`/api/solve?w=${W}&h=${H}&b=${cols.join(',')}&c=${client}`).then(r => r.json()).then(j => {
+    if (id !== request) return;
+    if (!j.error) result = j;
+    draw(j.error && 'The solver stopped: ' + j.error + '.');
+  }).catch(() => { if (id === request) { draw('Cannot reach the server. Check Tailscale.'); } });
+}
+function change(c, next) { history.push([cols.slice(), last]); cols[c] = next; }
+function drop(c) { change(c, cols[c] + turn()); last = c; update(); }
+function reset() { cols = Array(W).fill(''); history = []; last = -1; update(); }
+
+$('board').onclick = e => {
+  const b = e.target.closest('.col');
+  if (!b || b.disabled) return;
+  const c = +b.dataset.c;
+  if (mode === 'play') return drop(c);
+  change(c, brush ? cols[c] + brush : cols[c].slice(0, -1));
+  last = -1;
+  update();
+};
+$('play').onclick = () => result && drop(bestColumn());
+$('undo').onclick = () => { [cols, last] = history.pop(); update(); };
+$('reset').onclick = () => { const old = [cols, last], h = history; reset(); history = [...h, old]; draw(); };
+$('size').onchange = e => { [W, H] = e.target.value.split('x').map(Number); reset(); };
+$('me').onclick = e => { const b = e.target.closest('button'); if (b) { me = +b.dataset.v; draw(); } };
+$('mode').onclick = e => { const b = e.target.closest('button'); if (b) { mode = b.dataset.v; draw(); } };
+$('brush').onclick = e => { const b = e.target.closest('button'); if (b) { brush = +b.dataset.v; draw(); } };
+reset();
+</script>
+</body>
+</html>

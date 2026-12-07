@@ -99,3 +99,45 @@ fn check<const W: usize, const H: usize>(empty: usize, games: usize) {
 #[test] fn late_8x7() { check::<8, 7>(14, 200) }
 #[test] fn late_9x6() { check::<9, 6>(14, 200) }
 #[test] fn late_7x8() { check::<7, 8>(14, 200) }
+
+/// Needs book/7x6.book (deploy/deploy.sh downloads it).
+#[test]
+fn pons_book_matches_solver() {
+    use connect4::book::Book;
+    type B = Board<7, 6>;
+    let book = Book::load(std::path::Path::new("book"), 7, 6);
+    if matches!(book, Book::Empty) { return; }
+    let (t, mut seed, mut n) = (Table::new(128), 88172645463325252u64, 0);
+    let mut missing = 0;
+    while n < 300 {
+        let (mut me, mut mask) = (0u64, 0u64);
+        while mask.count_ones() < 11 + n % 4 {
+            seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17;
+            let mv = B::landing(mask) & B::column(seed as usize % 7);
+            if mv == 0 || B::has_four(me | mv) { break; }
+            me ^= mask;
+            mask |= mv;
+        }
+        if mask.count_ones() < 11 + n % 4 || B::threats(me, mask) & B::landing(mask) != 0 { continue; }
+        let exact = search::solve::<7, 6>(&t, me, mask).0;
+        match book.get::<7, 6>(me, mask) {
+            Some(v) => assert_eq!(v, exact, "{me:x} {mask:x}"),
+            None => missing += 1, // solved live instead
+        }
+        n += 1;
+    }
+    println!("book misses at 11 to 14 discs: {missing} of {n}");
+    // The slow early positions must be covered.
+    let mut level = std::collections::HashSet::from([(0u64, 0u64)]);
+    for discs in 1..=10 {
+        level = level.iter().flat_map(|&(me, mask)| (0..7).filter_map(move |c| {
+            let mv = B::landing(mask) & B::column(c);
+            (mv != 0 && !B::has_four(me | mv)).then_some((me ^ mask, mask | mv))
+        })).collect();
+        let quiet: Vec<_> = level.iter().filter(|&&(me, mask)| B::threats(me, mask) & B::landing(mask) == 0).collect();
+        let miss = quiet.iter().filter(|&&&(me, mask)| book.get::<7, 6>(me, mask).is_none()).count();
+        println!("{discs} discs: {miss} of {} missing", quiet.len());
+    }
+    let first: Vec<_> = (0..7).map(|c| -book.get::<7, 6>(0, 1 << (c * 7)).unwrap()).collect();
+    assert_eq!(first, [-2, -1, 0, 1, 0, -1, -2]);
+}

@@ -13,6 +13,10 @@ const TW: i32 = 10;
 const HMAX: i32 = 4096;
 const HSTEP: i32 = 32;
 
+/// Exact values of early positions, if known.
+pub type Known<'a> = &'a (dyn Fn(u64, u64) -> Option<i32> + Sync);
+const KNOWN_UNTIL: i32 = 14;
+
 pub struct Searcher<'a, const W: usize, const H: usize> {
     table: &'a Table,
     pub nodes: u64,
@@ -23,6 +27,7 @@ pub struct Searcher<'a, const W: usize, const H: usize> {
     epoch: &'a AtomicU32,
     my_epoch: u32,
     shared: &'a Progress,
+    known: Known<'a>,
     stopped: bool,
 }
 
@@ -41,8 +46,8 @@ impl<'a, const W: usize, const H: usize> Searcher<'a, W, H> {
         o
     };
 
-    pub fn new(table: &'a Table, epoch: &'a AtomicU32, shared: &'a Progress, salt: u64) -> Self {
-        Searcher { table, nodes: 0, flushed: 0, history: [[0; 64]; 2], salt, epoch, my_epoch: epoch.load(Relaxed), shared, stopped: false }
+    pub fn new(table: &'a Table, epoch: &'a AtomicU32, shared: &'a Progress, known: Known<'a>, salt: u64) -> Self {
+        Searcher { table, nodes: 0, flushed: 0, history: [[0; 64]; 2], salt, epoch, my_epoch: epoch.load(Relaxed), shared, known, stopped: false }
     }
 
     #[inline(always)]
@@ -94,6 +99,12 @@ impl<'a, const W: usize, const H: usize> Searcher<'a, W, H> {
             }
             if hi <= alpha {
                 return hi;
+            }
+        }
+
+        if m <= KNOWN_UNTIL {
+            if let Some(v) = (self.known)(me, mask) {
+                return v;
             }
         }
 
@@ -226,7 +237,7 @@ fn next_window(lo: i32, hi: i32) -> i32 {
 
 pub fn solve<const W: usize, const H: usize>(table: &Table, me: u64, mask: u64) -> (i32, u64) {
     let (epoch, shared) = (AtomicU32::new(0), Progress::new(W));
-    let mut s = Searcher::<W, H>::new(table, &epoch, &shared, 0);
+    let mut s = Searcher::<W, H>::new(table, &epoch, &shared, &|_, _| None, 0);
     (s.solve(me, mask), s.nodes)
 }
 
@@ -252,14 +263,14 @@ struct Child {
     workers: usize,
 }
 
-/// Solve every legal move with `threads` workers sharing one table. `known` may return an exact
-/// value (for the side to move) from an opening book.
+/// Solve every legal move with `threads` workers sharing one table. `known` looks up
+/// the opening book.
 pub fn analyse<const W: usize, const H: usize>(
     table: &Table,
     me: u64,
     mask: u64,
     threads: usize,
-    known: &(dyn Fn(u64, u64) -> Option<i32> + Sync),
+    known: Known,
     out: &Progress,
 ) {
     let m = mask.count_ones() as i32;
@@ -301,7 +312,7 @@ pub fn analyse<const W: usize, const H: usize>(
                     (i, c.me, c.mask, next_window(c.lo, c.hi), epochs[i].load(Relaxed), c.workers == 1)
                 };
                 let salt = if first { 0 } else { (id as u64 * 2 + 1).wrapping_mul(0xD6E8_FEB8_6659_FD93) };
-                let mut s = Searcher::<W, H>::new(table, &epochs[i], out, salt);
+                let mut s = Searcher::<W, H>::new(table, &epochs[i], out, known, salt);
                 s.my_epoch = epoch;
                 let v = s.probe(cm, ck, m + 1, Board::<W, H>::threats(cm ^ ck, ck), a);
                 s.flush();
