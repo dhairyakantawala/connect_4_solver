@@ -18,7 +18,7 @@ fn main() {
             mask |= mv;
         }
         if (mask.count_ones() as usize) < discs || B::threats(me, mask) & B::landing(mask) != 0 { continue; }
-        let table = Table::new(512);
+        let table = Table::new(128);
         let t = Instant::now();
         let (v, n) = search::solve::<7, 6>(&table, me, mask);
         let s = t.elapsed().as_secs_f64();

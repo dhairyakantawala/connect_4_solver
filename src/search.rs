@@ -9,14 +9,20 @@ use crate::table::Table;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::Mutex;
 
-const NEVER: AtomicU32 = AtomicU32::new(0);
+const TW: i32 = 10;
+const HMAX: i32 = 4096;
+const HSTEP: i32 = 32;
 
 pub struct Searcher<'a, const W: usize, const H: usize> {
     table: &'a Table,
     pub nodes: u64,
     salt: u64,
+    flushed: u64,
+    /// How often playing each cell refuted the opponent, per side.
+    history: [[i32; 64]; 2],
     epoch: &'a AtomicU32,
     my_epoch: u32,
+    shared: &'a Progress,
     stopped: bool,
 }
 
@@ -35,8 +41,8 @@ impl<'a, const W: usize, const H: usize> Searcher<'a, W, H> {
         o
     };
 
-    pub fn new(table: &'a Table, epoch: &'a AtomicU32, salt: u64) -> Self {
-        Searcher { table, nodes: 0, salt, epoch, my_epoch: epoch.load(Relaxed), stopped: false }
+    pub fn new(table: &'a Table, epoch: &'a AtomicU32, shared: &'a Progress, salt: u64) -> Self {
+        Searcher { table, nodes: 0, flushed: 0, history: [[0; 64]; 2], salt, epoch, my_epoch: epoch.load(Relaxed), shared, stopped: false }
     }
 
     #[inline(always)]
@@ -93,7 +99,8 @@ impl<'a, const W: usize, const H: usize> Searcher<'a, W, H> {
 
         // Order moves by threats created, then centre first. Insertion sort, best at the end.
         let opp = me ^ mask;
-        let mut list = [(0u32, 0u64, 0u64); W];
+        let side = (m & 1) as usize;
+        let mut list = [(0i32, 0u64, 0u64); W];
         let mut n = 0;
         for i in (0..W).rev() {
             let mv = moves & Board::<W, H>::column(Self::ORDER[i]);
@@ -101,10 +108,10 @@ impl<'a, const W: usize, const H: usize> Searcher<'a, W, H> {
                 continue;
             }
             let t = Board::<W, H>::threats(me | mv, mask | mv);
-            let mut s = t.count_ones() << 2;
+            let mut s = ((t.count_ones() as i32) << TW) + self.history[side][mv.trailing_zeros() as usize];
             if self.salt != 0 {
                 // Helper threads shuffle ties so they explore different parts of the tree.
-                s += ((mask.wrapping_mul(self.salt) >> (40 + i)) & 3) as u32;
+                s += ((mask.wrapping_mul(self.salt) >> (40 + i)) & 255) as i32;
             }
             let mut j = n;
             while j > 0 && list[j - 1].0 > s {
@@ -131,19 +138,27 @@ impl<'a, const W: usize, const H: usize> Searcher<'a, W, H> {
 
         let start = self.nodes;
         let mut best = -(Self::N - m) / 2;
-        for &(_, mv, t) in list[..n].iter().rev() {
+        for (i, &(_, mv, t)) in list[..n].iter().enumerate().rev() {
             let v = -self.probe(opp, mask | mv, m + 1, t, -alpha - 1);
             if self.stopped {
                 return 0;
             }
             best = best.max(v);
             if best > alpha {
+                if i + 1 < n {
+                    self.learn(side, &list[i..n]);
+                }
                 break;
             }
         }
-        if m < Self::N - 16 && self.epoch.load(Relaxed) != self.my_epoch {
-            self.stopped = true;
-            return 0;
+        if m < Self::N - 16 {
+            if self.epoch.load(Relaxed) != self.my_epoch || self.shared.cancel.load(Relaxed) {
+                self.stopped = true;
+                return 0;
+            }
+            if self.nodes - self.flushed > 1 << 18 {
+                self.flush();
+            }
         }
         if best > alpha {
             lo = lo.max(best);
@@ -152,6 +167,25 @@ impl<'a, const W: usize, const H: usize> Searcher<'a, W, H> {
         }
         self.table.put(key, lo, hi, (self.nodes - start + 1).ilog2());
         best
+    }
+
+    /// Reward the refuting move (first in `tried`) and penalise those searched before it.
+    #[inline(always)]
+    fn learn(&mut self, side: usize, tried: &[(i32, u64, u64)]) {
+        let h = &mut self.history[side];
+        let mut add = |mv: u64, d: i32| {
+            let e = &mut h[mv.trailing_zeros() as usize];
+            *e += d - *e * d.abs() / HMAX;
+        };
+        add(tried[0].1, HSTEP * (tried.len() as i32 - 1));
+        for t in &tried[1..] {
+            add(t.1, -HSTEP);
+        }
+    }
+
+    fn flush(&mut self) {
+        self.shared.nodes.fetch_add(self.nodes - self.flushed, Relaxed);
+        self.flushed = self.nodes;
     }
 
     /// Exact value of a position without a four on the board.
@@ -191,8 +225,8 @@ fn next_window(lo: i32, hi: i32) -> i32 {
 }
 
 pub fn solve<const W: usize, const H: usize>(table: &Table, me: u64, mask: u64) -> (i32, u64) {
-    let epoch = NEVER;
-    let mut s = Searcher::<W, H>::new(table, &epoch, 0);
+    let (epoch, shared) = (AtomicU32::new(0), Progress::new(W));
+    let mut s = Searcher::<W, H>::new(table, &epoch, &shared, 0);
     (s.solve(me, mask), s.nodes)
 }
 
@@ -267,10 +301,10 @@ pub fn analyse<const W: usize, const H: usize>(
                     (i, c.me, c.mask, next_window(c.lo, c.hi), epochs[i].load(Relaxed), c.workers == 1)
                 };
                 let salt = if first { 0 } else { (id as u64 * 2 + 1).wrapping_mul(0xD6E8_FEB8_6659_FD93) };
-                let mut s = Searcher::<W, H>::new(table, &epochs[i], salt);
+                let mut s = Searcher::<W, H>::new(table, &epochs[i], out, salt);
                 s.my_epoch = epoch;
                 let v = s.probe(cm, ck, m + 1, Board::<W, H>::threats(cm ^ ck, ck), a);
-                out.nodes.fetch_add(s.nodes, Relaxed);
+                s.flush();
                 let mut k = kids.lock().unwrap();
                 let c = &mut k[i];
                 c.workers -= 1;
@@ -282,17 +316,5 @@ pub fn analyse<const W: usize, const H: usize>(
                 }
             });
         }
-        // Forward cancellation to the workers.
-        scope.spawn(|| loop {
-            if kids.lock().unwrap().iter().all(|c| c.lo >= c.hi) {
-                return;
-            }
-            if out.cancel.load(Relaxed) {
-                let _k = kids.lock().unwrap();
-                epochs.iter().for_each(|e| { e.fetch_add(1, Relaxed); });
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        });
     });
 }
